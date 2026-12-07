@@ -10,6 +10,8 @@ Your session is read from environment variables, never from this file:
   SMS1001_FINGERPRINT  value of the x-device-fingerprint header (optional)
 
 Examples:
+  python sms_hunter.py --list-services telegram
+  python sms_hunter.py --service apple --list-countries
   python sms_hunter.py --dry-run
   python sms_hunter.py --service apple --country turkey --reject-prefixes 510
 """
@@ -58,7 +60,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--service", default="apple", help="service slug as in the site URL")
     p.add_argument("--country", default="turkey", help="country slug as in the site URL")
-    p.add_argument("--dial-code", default="90", help="country code stripped before checking prefixes")
+    p.add_argument("--dial-code", help="country code stripped before checking prefixes (looked up if omitted)")
     p.add_argument("--reject-prefixes", nargs="*", default=[], help="local prefixes to refund automatically, e.g. 510")
     p.add_argument("--exclude-providers", nargs="*", default=[],
                    help="'provider' or 'provider/operator' to skip, e.g. grizzlysms/default")
@@ -70,13 +72,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-watch", action="store_true", help="do not wait for the SMS")
     p.add_argument("--keep-if-no-sms", action="store_true", help="do not cancel the number if no SMS arrives")
     p.add_argument("--dry-run", action="store_true", help="list operators, buy nothing")
+    p.add_argument("--list-services", nargs="?", const="", metavar="SEARCH",
+                   help="list service slugs (popular ones, or those matching SEARCH) and exit")
+    p.add_argument("--list-countries", action="store_true",
+                   help="list countries for --service with price and stock, and exit")
     p.add_argument("--log-file", help="also write the log to this file")
     p.add_argument("--base-url", default="https://www.1001sms.com")
     return p.parse_args()
 
 
 class Hunter:
-    def __init__(self, args: argparse.Namespace, token: str):
+    def __init__(self, args: argparse.Namespace, token: str | None):
         self.a = args
         self.base = args.base_url.rstrip("/")
         self.http = requests.Session()
@@ -84,8 +90,9 @@ class Hunter:
         fingerprint = os.environ.get("SMS1001_FINGERPRINT")
         if fingerprint:
             self.http.headers["x-device-fingerprint"] = fingerprint
-        self.http.cookies.set("__Secure-next-auth.session-token", token,
-                              domain=urlparse(self.base).hostname, path="/", secure=True)
+        if token:
+            self.http.cookies.set("__Secure-next-auth.session-token", token,
+                                  domain=urlparse(self.base).hostname, path="/", secure=True)
         email = os.environ.get("SMS1001_EMAIL")
         self.email_query = f"?email={quote(email, safe='')}" if email else ""
         self.delay = max(1, 60 // max(1, args.per_minute))
@@ -131,9 +138,47 @@ class Hunter:
                and f"{o['provider']}/{o['operator']}" not in self.a.exclude_providers]
         return sorted(ops, key=lambda o: o["price"])
 
+    def get_json(self, path: str) -> dict | None:
+        """GET for the catalogue endpoints, which do not use the {success, data} envelope."""
+        try:
+            r = self.http.get(self.base + path, timeout=60)
+            r.raise_for_status()
+            return r.json()
+        except (requests.RequestException, ValueError) as e:
+            self.log(f"{path} failed: {e}", "red")
+            return None
+
+    def services(self, search: str) -> list[dict]:
+        j = self.get_json("/api/content/services?lang=en")
+        items = (j or {}).get("services", [])
+        if search:
+            s = search.lower()
+            items = [x for x in items if s in x["slug"].lower() or s in x["name"].lower()]
+        else:
+            items = [x for x in items if x.get("popular")]
+        return sorted(items, key=lambda x: x.get("rank") or 10**9)
+
+    def countries(self) -> list[dict]:
+        j = self.get_json(f"/api/services/prices?product={quote(self.a.service)}&lang=en")
+        rows = (j or {}).get("data") or []
+        return sorted((r for r in rows if r.get("available")), key=lambda r: r["price"])
+
+    def resolve_dial_code(self) -> None:
+        if self.a.dial_code:
+            return
+        row = next((r for r in self.countries() if r["countrySlug"] == self.a.country), None)
+        code = (row or {}).get("phoneCode", "").lstrip("+")
+        if code:
+            self.a.dial_code = code
+            self.log(f"Dial code for {self.a.country}: +{code}")
+        elif self.a.reject_prefixes:
+            raise SystemExit(f"Could not find the dial code of '{self.a.country}', pass --dial-code.")
+        else:
+            self.a.dial_code = ""
+
     def rejected(self, number: str) -> bool:
         local = number.lstrip("+")
-        if local.startswith(self.a.dial_code):
+        if self.a.dial_code and local.startswith(self.a.dial_code):
             local = local[len(self.a.dial_code):]
         return any(local.startswith(p) for p in self.a.reject_prefixes)
 
@@ -239,13 +284,25 @@ class Hunter:
 def main() -> int:
     args = parse_args()
     token = os.environ.get("SMS1001_TOKEN")
-    if not token:
+    browsing = args.list_services is not None or args.list_countries
+    if not token and not browsing:
         print("Set SMS1001_TOKEN to your session cookie first (see README).", file=sys.stderr)
         return 2
     if os.name == "nt":
         os.system("")  # enable ANSI colours in the Windows console
     h = Hunter(args, token)
     try:
+        if args.list_services is not None:
+            for s in h.services(args.list_services):
+                print(f"{s['slug']:<28} {s['name'][:30]:<30} {', '.join(s.get('providers', []))}")
+            return 0
+        if args.list_countries:
+            for c in h.countries():
+                rate = f"{c['successRate']}%" if c.get("successRate") is not None else "-"
+                print(f"{c['countrySlug']:<24} {c['phoneCode'] or '?':<6} {c['price']:>6} "
+                      f"{c['count']:>10} {rate:>5}  {c['provider']}")
+            return 0
+        h.resolve_dial_code()
         if args.dry_run:
             for o in h.operators():
                 print(f"{o['provider']:<12} {o['operator']:<10} {o['price']:>6} {o['count']:>7}")

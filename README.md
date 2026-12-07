@@ -67,14 +67,37 @@ Never commit it, and log out of the site once you are done to invalidate it.
 
 ## Usage
 
+### Find the service and country
+
+These two commands work without `SMS1001_TOKEN`.
+
+```bash
+# Popular services, or the ones matching a word
+python sms_hunter.py --list-services
+python sms_hunter.py --list-services telegram
+
+# Countries for a service: dial code, cheapest price, stock, success rate, provider
+python sms_hunter.py --service apple --list-countries
+```
+
+```powershell
+./sms-hunter.ps1 -ListServices
+./sms-hunter.ps1 -ListServices -Search telegram
+./sms-hunter.ps1 -Service apple -ListCountries
+```
+
+Use the `slug` / `countrySlug` column as `--service` / `--country`.
+
+### Hunt for a number
+
 Python:
 
 ```bash
-# See what is available, buy nothing
+# See the operators for that service and country, buy nothing
 python sms_hunter.py --dry-run
 
 # Turkish number for Apple, refuse numbers starting with 510
-python sms_hunter.py --service apple --country turkey --dial-code 90 --reject-prefixes 510
+python sms_hunter.py --service apple --country turkey --reject-prefixes 510
 
 # Skip a provider that never delivers, keep a log to follow with tail -f
 python sms_hunter.py --reject-prefixes 510 --exclude-providers grizzlysms/default --log-file hunt.log
@@ -84,7 +107,7 @@ PowerShell:
 
 ```powershell
 ./sms-hunter.ps1 -DryRun
-./sms-hunter.ps1 -Service apple -Country turkey -DialCode 90 -RejectPrefixes 510
+./sms-hunter.ps1 -Service apple -Country turkey -RejectPrefixes 510
 ./sms-hunter.ps1 -RejectPrefixes 510 -ExcludeProviders grizzlysms/default -LogFile hunt.log
 ```
 
@@ -103,7 +126,7 @@ pwsh -ExecutionPolicy Bypass -File .\sms-hunter.ps1 -DryRun
 |---|---|---|---|
 | `--service` | `-Service` | `apple` | service slug as in the site URL |
 | `--country` | `-Country` | `turkey` | country slug as in the site URL |
-| `--dial-code` | `-DialCode` | `90` | country code stripped before checking prefixes |
+| `--dial-code` | `-DialCode` | looked up | country code stripped before checking prefixes, found from the country list if omitted |
 | `--reject-prefixes` | `-RejectPrefixes` | none | local prefixes to refund automatically |
 | `--exclude-providers` | `-ExcludeProviders` | none | `provider` or `provider/operator` to skip |
 | `--max-price` | `-MaxPrice` | `3.75` | highest price to try |
@@ -114,6 +137,8 @@ pwsh -ExecutionPolicy Bypass -File .\sms-hunter.ps1 -DryRun
 | `--no-watch` | `-NoWatch` | off | do not wait for the SMS |
 | `--keep-if-no-sms` | `-KeepIfNoSms` | off | keep the number if no SMS arrives |
 | `--dry-run` | `-DryRun` | off | list operators, prices and stock, buy nothing |
+| `--list-services [SEARCH]` | `-ListServices [-Search text]` | off | list service slugs (popular ones, or matching the search) |
+| `--list-countries` | `-ListCountries` | off | list the countries of `--service` with dial code, price and stock |
 | `--log-file` | `-LogFile` | none | also write the log to this file |
 
 Several values are separated by spaces in Python (`--reject-prefixes 510 511`) and by

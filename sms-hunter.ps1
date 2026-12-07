@@ -22,12 +22,16 @@
 
 .EXAMPLE
     ./sms-hunter.ps1 -DryRun     # list operators, prices and stock, buy nothing
+
+.EXAMPLE
+    ./sms-hunter.ps1 -ListServices -Search telegram    # find a service slug
+    ./sms-hunter.ps1 -Service apple -ListCountries     # countries for a service
 #>
 [CmdletBinding()]
 param(
     [string]$Service = "apple",
     [string]$Country = "turkey",
-    [string]$DialCode = "90",              # stripped before checking prefixes
+    [string]$DialCode,                     # stripped before checking prefixes (looked up if omitted)
     [string[]]$RejectPrefixes = @(),       # e.g. 510  -> numbers 90510... are refunded
     [string[]]$ExcludeProviders = @(),     # "provider" or "provider/operator", e.g. grizzlysms/default
     [double]$MaxPrice = 3.75,
@@ -38,17 +42,23 @@ param(
     [switch]$NoWatch,                      # do not wait for the SMS
     [switch]$KeepIfNoSms,                  # do not cancel the number if no SMS arrives
     [switch]$DryRun,
+    [switch]$ListServices,                 # list service slugs (popular ones, or matching -Search) and exit
+    [string]$Search,
+    [switch]$ListCountries,                # list countries for -Service with price and stock, and exit
     [string]$LogFile,
     [string]$BaseUrl = "https://www.1001sms.com"
 )
 
 $ErrorActionPreference = "Stop"
-if (-not $env:SMS1001_TOKEN) { throw "Set `$env:SMS1001_TOKEN to your session cookie first (see README)." }
+$browsing = $ListServices -or $ListCountries
+if (-not $env:SMS1001_TOKEN -and -not $browsing) { throw "Set `$env:SMS1001_TOKEN to your session cookie first (see README)." }
 
 $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 $host_ = ([uri]$BaseUrl).Host
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-$session.Cookies.Add((New-Object System.Net.Cookie("__Secure-next-auth.session-token", $env:SMS1001_TOKEN, "/", $host_)))
+if ($env:SMS1001_TOKEN) {
+    $session.Cookies.Add((New-Object System.Net.Cookie("__Secure-next-auth.session-token", $env:SMS1001_TOKEN, "/", $host_)))
+}
 $headers = @{ Referer = "$BaseUrl/"; Origin = $BaseUrl }
 if ($env:SMS1001_FINGERPRINT) { $headers["x-device-fingerprint"] = $env:SMS1001_FINGERPRINT }
 $emailQuery = if ($env:SMS1001_EMAIL) { "?email=" + [uri]::EscapeDataString($env:SMS1001_EMAIL) } else { "" }
@@ -93,8 +103,34 @@ function Get-Operators {
         Sort-Object price
 }
 
+# Catalogue endpoints, which do not use the {success, data} envelope.
+function Get-Json([string]$Path) {
+    try { return Invoke-RestMethod -Uri "$BaseUrl$Path" -WebSession $session -UserAgent $ua -Headers @{ Referer = "$BaseUrl/" } -TimeoutSec 60 }
+    catch { Write-Log "$Path failed: $($_.Exception.Message)" Red; return $null }
+}
+
+function Get-Services([string]$Text) {
+    $items = (Get-Json "/api/content/services?lang=en").services
+    if ($Text) { $items = $items | Where-Object { $_.slug -like "*$Text*" -or $_.name -like "*$Text*" } }
+    else { $items = $items | Where-Object { $_.popular } }
+    $items | Sort-Object { if ($_.rank) { $_.rank } else { [int]::MaxValue } }
+}
+
+function Get-Countries {
+    (Get-Json "/api/services/prices?product=$([uri]::EscapeDataString($Service))&lang=en").data |
+        Where-Object { $_.available } | Sort-Object price
+}
+
+function Resolve-DialCode {
+    if ($script:DialCode) { return }
+    $row = Get-Countries | Where-Object { $_.countrySlug -eq $Country } | Select-Object -First 1
+    $code = if ($row) { "$($row.phoneCode)".TrimStart("+") } else { "" }
+    if ($code) { $script:DialCode = $code; Write-Log "Dial code for ${Country}: +$code" }
+    elseif ($RejectPrefixes) { throw "Could not find the dial code of '$Country', pass -DialCode." }
+}
+
 function Test-Rejected([string]$Number) {
-    $local = $Number -replace "^\+?$DialCode", ""
+    $local = if ($DialCode) { $Number -replace "^\+?$DialCode", "" } else { $Number.TrimStart("+") }
     foreach ($p in $RejectPrefixes) { if ($local.StartsWith($p)) { return $true } }
     return $false
 }
@@ -153,6 +189,15 @@ function Watch-Sms($Order) {
 }
 
 # ---------------------------------------------------------------- main
+if ($ListServices) {
+    Get-Services $Search | Format-Table slug, name, @{ n = "providers"; e = { $_.providers -join ", " } } -AutoSize
+    return
+}
+if ($ListCountries) {
+    Get-Countries | Format-Table countrySlug, phoneCode, price, count, successRate, provider -AutoSize
+    return
+}
+Resolve-DialCode
 if ($DryRun) {
     Get-Operators | Format-Table provider, operator, price, count -AutoSize
     return
