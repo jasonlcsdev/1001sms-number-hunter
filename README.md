@@ -1,4 +1,4 @@
-# sms-number-hunter
+# 1001sms-number-hunter
 
 A PowerShell script that keeps trying to rent a number on [1001sms.com](https://www.1001sms.com)
 until it gets one that matches your rules, then waits for the SMS and prints the code.
